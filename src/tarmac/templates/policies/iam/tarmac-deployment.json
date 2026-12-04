@@ -160,6 +160,16 @@
       "Resource": "*"
     },
     {
+      "Sid": "ControlTowerReadiness",
+      "Effect": "Allow",
+      "Action": [
+        "controltower:ListLandingZones",
+        "controltower:GetLandingZone",
+        "account:GetRegionOptStatus"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "IdentityCenter",
       "Effect": "Allow",
       "Action": [
