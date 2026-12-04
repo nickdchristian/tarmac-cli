@@ -109,7 +109,19 @@ def test_check_identity_center_pass(mock_session, test_bundle):
     assert "Active" in res.live_value
 
 
-def test_check_identity_center_warn(mock_session, test_bundle):
+def test_check_identity_center_uses_us_east_1_instance(mock_session, test_bundle):
+    instances = {"eu-west-1": [], "us-east-1": [{"InstanceArn": "arn:aws:sso:::instance/ssoins-1"}]}
+    mock_session.get_client.side_effect = lambda service, region_name=None: MagicMock(
+        list_instances=MagicMock(return_value={"Instances": instances[region_name]})
+    )
+
+    res = PreflightService(mock_session, test_bundle).check_identity_center("eu-west-1")
+
+    assert res.status == PreflightCheckStatus.PASS
+    assert res.live_value == "Active in us-east-1 (ssoins-1)"
+
+
+def test_check_identity_center_not_enabled(mock_session, test_bundle):
     mock_sso = MagicMock()
     mock_sso.list_instances.return_value = {"Instances": []}
     mock_session.get_client.return_value = mock_sso
@@ -117,8 +129,8 @@ def test_check_identity_center_warn(mock_session, test_bundle):
     service = PreflightService(mock_session, test_bundle)
     res = service.check_identity_center("eu-west-1")
 
-    assert res.status == PreflightCheckStatus.WARN
-    assert "Not Initialized" in res.live_value
+    assert res.status == PreflightCheckStatus.INFO
+    assert "tarmac bootstrap" in str(res.action_required)
 
 
 def test_check_cost_explorer_pass(mock_session, test_bundle):
@@ -390,6 +402,9 @@ def test_run_all_checks_compilation(mock_session, test_bundle):
     mock_client.list_roots.return_value = {"Roots": [{"Id": "r-123"}]}
     mock_client.get_service_quota.return_value = {"Quota": {"Value": 100.0}}
     mock_client.head_bucket.return_value = {}
+    mock_client.list_landing_zones.return_value = {"landingZones": []}
+    mock_client.get_region_opt_status.return_value = {"RegionOptStatus": "ENABLED_BY_DEFAULT"}
+    mock_client.describe_trails.return_value = {"trailList": []}
 
     mock_session.get_client.return_value = mock_client
 
@@ -399,7 +414,7 @@ def test_run_all_checks_compilation(mock_session, test_bundle):
     assert report.can_proceed is True
     assert report.failures == 0
     assert report.passed > 0
-    assert len(report.checks) == 19
+    assert len(report.checks) == 24
 
 
 def test_check_account_quota_pass(mock_session, test_bundle):
@@ -461,21 +476,21 @@ def test_check_scp_quota_pass(mock_session, test_bundle):
     service = PreflightService(mock_session, test_bundle)
     res = service.check_scp_quota()
     assert res.status == PreflightCheckStatus.PASS
-    assert "2 of 5 SCPs" in res.live_value
+    assert res.live_value == "At most 2 of 10 SCPs attached"
 
 
 def test_check_scp_quota_warn_limit(mock_session, test_bundle):
     mock_org = MagicMock()
     mock_org.list_roots.return_value = {"Roots": [{"Id": "r-1234"}]}
     mock_paginator = MagicMock()
-    mock_paginator.paginate.return_value = [{"Policies": [{"Id": f"p-{i}"} for i in range(5)]}]
+    mock_paginator.paginate.return_value = [{"Policies": [{"Id": f"p-{i}"} for i in range(10)]}]
     mock_org.get_paginator.return_value = mock_paginator
     mock_session.get_client.return_value = mock_org
 
     service = PreflightService(mock_session, test_bundle)
     res = service.check_scp_quota()
     assert res.status == PreflightCheckStatus.WARN
-    assert "5 of 5 SCPs attached" in res.live_value
+    assert res.live_value == "10 of 10 SCPs on r-1234"
     assert res.action_required is not None
 
 

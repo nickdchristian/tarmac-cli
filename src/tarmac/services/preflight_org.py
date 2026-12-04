@@ -13,6 +13,8 @@ from ..core.text import plural
 
 logger = logging.getLogger(__name__)
 
+SCP_LIMIT = 10
+
 
 class OrganizationChecks:
     """Organization, root user, contacts and quota checks."""
@@ -217,45 +219,43 @@ class OrganizationChecks:
             )
 
     def check_scp_quota(self) -> PreflightCheckResult:
-        """Verify that Organization Root has capacity for declared SCPs (AWS limit: 5 per target)."""
+        """Each OU Control Tower registers needs room under the 10-SCP limit for Control Tower's own SCPs."""
+        name, target = "SCP Attachment Quota", "Root and OUs"
         try:
             org = self.session_mgr.get_client("organizations")
-            roots = org.list_roots().get("Roots", [])
-            if not roots:
-                return PreflightCheckResult(
-                    name="SCP Attachment Quota",
-                    target="Organization Root",
-                    status=PreflightCheckStatus.INFO,
-                    live_value="No Roots Found",
+            targets = [str(r["Id"]) for r in org.list_roots().get("Roots", [])]
+            for parent in targets:
+                for page in org.get_paginator("list_organizational_units_for_parent").paginate(
+                    ParentId=parent
+                ):
+                    targets += [str(ou["Id"]) for ou in page.get("OrganizationalUnits", [])]
+            counts = {
+                t: sum(
+                    len(p.get("Policies", []))
+                    for p in org.get_paginator("list_policies_for_target").paginate(
+                        TargetId=t, Filter="SERVICE_CONTROL_POLICY"
+                    )
                 )
-            root_id = str(roots[0].get("Id", "root"))
-            paginator = org.get_paginator("list_policies_for_target")
-            attached_count = 0
-            for page in paginator.paginate(TargetId=root_id, Filter="SERVICE_CONTROL_POLICY"):
-                attached_count += len(page.get("Policies", []))
-            if attached_count >= 5:
-                return PreflightCheckResult(
-                    name="SCP Attachment Quota",
-                    target=f"Root ({root_id})",
-                    status=PreflightCheckStatus.WARN,
-                    live_value=f"{attached_count} of 5 SCPs attached",
-                    action_required=(
-                        "Organization Root has reached the maximum AWS limit of 5 attached SCPs. "
-                        "Detach unused policies before applying new guardrails."
-                    ),
-                )
-            return PreflightCheckResult(
-                name="SCP Attachment Quota",
-                target=f"Root ({root_id})",
-                status=PreflightCheckStatus.PASS,
-                live_value=f"{attached_count} of 5 SCPs attached",
-            )
+                for t in targets
+            }
         except AWS_ERRORS as e:
             logger.debug("SCP quota check failed: %s", e)
             return PreflightCheckResult(
-                name="SCP Attachment Quota",
-                target="Organization Root",
-                status=PreflightCheckStatus.INFO,
-                live_value="Unavailable",
-                action_required=None,
+                name=name, target=target, status=PreflightCheckStatus.INFO, live_value="Unavailable"
             )
+        full = sorted(t for t, n in counts.items() if n >= SCP_LIMIT)
+        if full:
+            return PreflightCheckResult(
+                name=name,
+                target=target,
+                status=PreflightCheckStatus.WARN,
+                live_value=f"{SCP_LIMIT} of {SCP_LIMIT} SCPs on {', '.join(full)}",
+                action_required="Detach or combine SCPs so Control Tower can attach its own to these targets.",
+            )
+        most = max(counts.values(), default=0)
+        return PreflightCheckResult(
+            name=name,
+            target=target,
+            status=PreflightCheckStatus.PASS,
+            live_value=f"At most {most} of {SCP_LIMIT} SCPs attached",
+        )

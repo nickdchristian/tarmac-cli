@@ -16,6 +16,7 @@ from ..core.text import plural
 from .cloudformation import resource_owner
 from .identity import DEPLOYMENT_PERMISSION_SET, IdentityService, deployment_policy
 from .preflight_billing import BillingChecks
+from .preflight_ct import ControlTowerChecks
 from .preflight_org import OrganizationChecks
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def _count_statuses(checks: list[PreflightCheckResult]) -> tuple[int, int, int, 
     )
 
 
-class PreflightService(OrganizationChecks, BillingChecks):
+class PreflightService(OrganizationChecks, BillingChecks, ControlTowerChecks):
     """Evaluates management account prerequisites, manual steps, and governance readiness."""
 
     def __init__(self, session_mgr: AwsSessionManager, bundle: ConfigBundle):
@@ -71,35 +72,34 @@ class PreflightService(OrganizationChecks, BillingChecks):
         )
 
     def check_identity_center(self, home_region: str) -> PreflightCheckResult:
-        """Verify that IAM Identity Center is initialized in the target home region."""
+        """Control Tower uses an existing Identity Center instance only in the home Region or us-east-1."""
+        name, target = "IAM Identity Center (SSO)", f"Region {home_region} or us-east-1"
         try:
-            sso = self.session_mgr.get_client("sso-admin", region_name=home_region)
-            instances = sso.list_instances().get("Instances", [])
-            if instances:
-                arn = instances[0].get("InstanceArn", "")
-                short_id = arn.split("/")[-1] if "/" in arn else arn
-                return PreflightCheckResult(
-                    name="IAM Identity Center (SSO)",
-                    target=f"Region {home_region}",
-                    status=PreflightCheckStatus.PASS,
-                    live_value=f"Active ({short_id})",
-                )
-            return PreflightCheckResult(
-                name="IAM Identity Center (SSO)",
-                target=f"Region {home_region}",
-                status=PreflightCheckStatus.WARN,
-                live_value="Not Initialized",
-                action_required=f"Enable IAM Identity Center in '{home_region}' via AWS Console",
-            )
+            for region in dict.fromkeys((home_region, "us-east-1")):
+                instances = self.session_mgr.get_client("sso-admin", region_name=region).list_instances()
+                if instances.get("Instances"):
+                    arn = instances["Instances"][0].get("InstanceArn", "")
+                    return PreflightCheckResult(
+                        name=name,
+                        target=target,
+                        status=PreflightCheckStatus.PASS,
+                        live_value=f"Active in {region} ({arn.split('/')[-1]})",
+                    )
         except ClientError as e:
-            msg = aws_error_message(e)
             return PreflightCheckResult(
-                name="IAM Identity Center (SSO)",
-                target=f"Region {home_region}",
+                name=name,
+                target=target,
                 status=PreflightCheckStatus.WARN,
                 live_value="Not Accessible",
-                action_required=f"Enable Identity Center in AWS Console: {msg}",
+                action_required=f"Check Identity Center in the AWS Console: {aws_error_message(e)}",
             )
+        return PreflightCheckResult(
+            name=name,
+            target=target,
+            status=PreflightCheckStatus.INFO,
+            live_value="Not enabled",
+            action_required=f"Run 'tarmac bootstrap' to enable it in {home_region}, or let Control Tower set it up.",
+        )
 
     def check_identity_center_mfa_policy(self) -> PreflightCheckResult:
         """Advisory check for IAM Identity Center sign-in MFA enforcement."""
@@ -270,6 +270,11 @@ class PreflightService(OrganizationChecks, BillingChecks):
         """Orchestrate all prerequisite and readiness checks and compile report."""
         home_region = region_override or self.bundle.org.organization.primary_region
 
+        landing_zone = self.existing_landing_zone()
+        setup_checks = (
+            [] if landing_zone else [self.check_config_trusted_access(), self.check_organization_trails()]
+        )
+
         checks: list[PreflightCheckResult] = [
             self.check_not_root_identity(),
             self.check_deployment_policy_current(),
@@ -278,13 +283,17 @@ class PreflightService(OrganizationChecks, BillingChecks):
             self.check_iam_user_hygiene(),
             *self.check_alternate_contacts(),
             self.check_account_quota(),
+            self.check_landing_zone(landing_zone),
+            *setup_checks,
+            self.check_governed_regions(),
             self.check_scp_quota(),
+            self.check_member_accounts(),
+            self.check_delegated_admins(),
             self.check_identity_center(home_region),
             self.check_identity_center_mfa_policy(),
             self.check_cost_explorer(),
             self.check_cost_allocation_tags(),
             self.check_sample_values(),
-            self.check_existing_organization_trail(home_region),
             self.check_sns_subscriptions(home_region),
             self.check_support_tier(),
             self.check_payment_and_tax(),
