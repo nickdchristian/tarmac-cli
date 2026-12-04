@@ -185,13 +185,13 @@ def test_existing_landing_zone_skips_setup_checks(bundle):
     service.existing_landing_zone = MagicMock(
         return_value={"arn": "arn:aws:controltower:us-east-2:1:landingzone/LZ"}
     )
-    for name in dir(service):
-        if name.startswith("check_"):
-            setattr(
-                service,
-                name,
-                MagicMock(return_value=[] if name == "check_alternate_contacts" else MagicMock()),
-            )
+    mocks = {
+        name: MagicMock(return_value=[] if name == "check_alternate_contacts" else MagicMock())
+        for name in dir(service)
+        if name.startswith("check_")
+    }
+    for name, mock in mocks.items():
+        setattr(service, name, mock)
     service.run_all_checks()
-    service.check_config_trusted_access.assert_not_called()
-    service.check_organization_trails.assert_not_called()
+    mocks["check_config_trusted_access"].assert_not_called()
+    mocks["check_organization_trails"].assert_not_called()

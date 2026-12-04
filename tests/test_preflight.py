@@ -111,7 +111,7 @@ def test_check_identity_center_pass(mock_session, test_bundle):
 
 def test_check_identity_center_uses_us_east_1_instance(mock_session, test_bundle):
     instances = {"eu-west-1": [], "us-east-1": [{"InstanceArn": "arn:aws:sso:::instance/ssoins-1"}]}
-    mock_session.get_client.side_effect = lambda service, region_name=None: MagicMock(
+    mock_session.get_client.side_effect = lambda service, region_name="": MagicMock(
         list_instances=MagicMock(return_value={"Instances": instances[region_name]})
     )
 
